@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Garbage Can · 课程工作站与极简归档</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <img src="/icon.png" alt="Garbage Can" class="brand-icon-img" />
+        </div>
+        <div>
+          <div class="brand-title">Garbage Can</div>
+          <div class="brand-sub">课程工作站 · 极简归档 v1.1</div>
+        </div>
+      </div>
+
+      <nav class="nav" role="tablist">
+        <button class="nav-btn active" data-tab="hot" role="tab">热工作区</button>
+        <button class="nav-btn" data-tab="archive" role="tab">一键归档</button>
+        <button class="nav-btn" data-tab="search" role="tab">搜索与找回</button>
+        <button class="nav-btn" data-tab="style" role="tab">代码偏好 &amp; 备份</button>
+        <button class="nav-btn" data-tab="workstations" role="tab">工作站接入</button>
+      </nav>
+
+      <div class="sidebar-stats" id="sidebarStats">
+        <div class="conn-row">
+          <span class="conn-dot ok" id="connDot"></span>
+          <span id="connText">本地引擎已连接</span>
+        </div>
+        <div class="stat-row"><span>归档数量</span><strong id="statArchives">0</strong></div>
+        <div class="stat-row"><span>收录文件</span><strong id="statFiles">0</strong></div>
+        <div class="stat-row"><span>压缩总计</span><strong id="statComp">0 B</strong></div>
+        <div class="stat-row"><span>累计瘦身</span><strong id="statSaved">0 B</strong></div>
+        <div class="stat-row"><span>热区项目</span><strong id="statHot">0</strong></div>
+        <div class="stat-path" id="statRoot" title="数据根目录">加载中...</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn-ghost btn-sm" id="btnOpenRoot">打开根目录</button>
+        <button class="btn-ghost btn-sm" id="btnQuitApp">退出应用</button>
+      </div>
+    </aside>
+
+    <main class="main-pane">
+      <!-- 1. 热工作区 -->
+      <section class="tab-panel active" id="tab-hot">
+        <header class="panel-header">
+          <div>
+            <h1>热工作区</h1>
+            <p class="subtitle">新学期活跃课程与作业项目集中放在 <code>workspace/</code>，随取随用，期末一键丢进冷桶。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary" id="btnOpenHotDir">打开文件夹</button>
+            <button class="btn-primary" id="btnShowNewHot">+ 新建项目</button>
+          </div>
+        </header>
+
+        <div class="card hidden" id="newHotCard">
+          <h3>新建活跃项目</h3>
+          <div class="form-grid">
+            <label>学期
+              <input type="text" id="hotNewSemester" placeholder="2026-Fall" />
+            </label>
+            <label>项目/课程名
+              <input type="text" id="hotNewName" placeholder="例如：操作系统实验" />
+            </label>
+            <label>初始模板
+              <select id="hotNewTemplate">
+                <option value="blank">空白项目</option>
+                <option value="python">Python 代码项目</option>
+                <option value="cpp">C++ 代码项目</option>
+                <option value="notes">课程资料目录 (slides/notes/homework)</option>
+              </select>
+            </label>
+          </div>
+          <div class="card-actions">
+            <button class="btn-ghost" id="btnCancelNewHot">取消</button>
+            <button class="btn-primary" id="btnCreateHot">创建项目</button>
+          </div>
+        </div>
+
+        <div class="hot-grid" id="hotList"></div>
+      </section>
+
+      <!-- 2. 一键归档（极简重做） -->
+      <section class="tab-panel" id="tab-archive">
+        <header class="panel-header">
+          <div>
+            <h1>一键归档（冷桶）</h1>
+            <p class="subtitle">默认<strong>除大型安装包与纯依赖缓存外全部归档</strong>，绝不自动删除你的原文件夹。</p>
+          </div>
+        </header>
+
+        <div class="card simple-archive-card">
+          <div class="simple-hero">
+            <div>
+              <h3>添加要归档的课程或作业文件夹</h3>
+              <p class="muted">可一次添加多个文件夹，系统会自动统计收录文件与跳过的大安装包，无需手动填一堆参数。</p>
+            </div>
+            <button class="btn-primary btn-lg" id="btnPickArcDir">+ 添加文件夹</button>
+          </div>
+
+          <div class="form-row" style="margin-top:12px">
+            <input type="text" id="arcSourceDir" class="grow" placeholder="也可以直接粘贴文件夹路径，例如：D:\Courses\操作系统" />
+            <button class="btn-secondary" id="btnAddQueuePath">加入队列</button>
+          </div>
+
+          <div id="arcQueueWrap" class="queue-wrap hidden">
+            <div class="section-head" style="margin-bottom:8px">
+              <strong id="arcQueueSummary">待归档队列</strong>
+              <button class="btn-ghost btn-sm" id="btnClearQueue">清空队列</button>
+            </div>
+            <div id="arcQueueList" class="queue-list"></div>
+          </div>
+
+          <details class="adv-details" id="arcAdvDetails">
+            <summary>高级选项（默认无需填写）</summary>
+            <div class="form-grid" style="margin-top:12px">
+              <label>统一学期
+                <input type="text" id="arcSemester" placeholder="2026-Fall" />
+              </label>
+              <label>课程名（可选覆盖）
+                <input type="text" id="arcCourse" placeholder="留空自动使用文件夹名" />
+              </label>
+              <label>标签（逗号分隔，可选）
+                <input type="text" id="arcTags" placeholder="例如：期末,课件" />
+              </label>
+              <label>跳过大型安装包阈值 (MB)
+                <input type="text" id="arcInstallerMb" value="30" placeholder="30（0 表示不跳过）" />
+              </label>
+            </div>
+            <label class="full-label">跳过纯依赖缓存目录（逗号分隔）
+              <input type="text" id="arcExcludeDirs" />
+            </label>
+            <label class="check-inline" style="margin-top:10px">
+              <input type="checkbox" id="arcSkipNothing" />
+              <span>不跳过任何文件（全量无筛选归档，连大安装包和缓存也打包）</span>
+            </label>
+          </details>
+
+          <div class="card-actions" style="justify-content:space-between;align-items:center">
+            <span class="muted" id="arcHintText">加入文件夹后会自动预览跳过内容</span>
+            <button class="btn-primary btn-lg" id="btnRunArc">一键归档入冷桶</button>
+          </div>
+        </div>
+
+        <div class="card hidden" id="arcProgressCard">
+          <h3 id="arcProgressTitle">正在归档...</h3>
+          <div class="progress-bar"><div class="progress-fill" id="arcProgressFill"></div></div>
+          <div class="muted" id="arcProgressFile"></div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <h3>已有冷归档</h3>
+            <button class="btn-ghost btn-sm" id="btnRefreshArchives">刷新</button>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>学期</th>
+                  <th>课程</th>
+                  <th>文件数</th>
+                  <th>跳过</th>
+                  <th>压缩后</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="archiveTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 搜索与找回 -->
+      <section class="tab-panel" id="tab-search">
+        <header class="panel-header">
+          <div>
+            <h1>搜索与找回（翻垃圾桶）</h1>
+            <p class="subtitle">毫秒级检索中文/英文课件、代码与二进制文件名；支持单文件解压或整包还原。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary" id="btnOpenRestored">打开找回目录</button>
+            <button class="btn-ghost" id="btnClearRestored">清空找回区</button>
+          </div>
+        </header>
+
+        <div class="card search-bar-card">
+          <input type="text" id="searchInput" class="search-input" placeholder="输入关键词，例如：死锁、银行家算法、C++、Lab1.pdf..." />
+          <select id="searchArchiveFilter" class="search-filter">
+            <option value="">全部归档</option>
+          </select>
+          <button class="btn-primary" id="btnDoSearch">搜索</button>
+        </div>
+
+        <div id="searchResults" class="search-results"></div>
+
+        <div class="card hidden" id="archiveFilesCard">
+          <div class="section-head" style="flex-wrap:wrap">
+            <h3 id="archiveFilesTitle">归档文件清单</h3>
+            <div class="btn-group">
+              <button class="btn-secondary btn-sm" id="btnOpenDigestModal">提炼笔记 (L1)</button>
+              <button class="btn-secondary btn-sm" id="btnCopySkeleton">复制待提炼骨架</button>
+              <button class="btn-secondary btn-sm" id="btnRestoreFull">还原整包</button>
+              <button class="btn-primary btn-sm" id="btnRestoreToHot">还原回热工作区</button>
+              <button class="btn-ghost btn-sm" id="btnCloseArchiveFiles">关闭</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>路径</th>
+                  <th>类型</th>
+                  <th>大小</th>
+                  <th>索引状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="archiveFilesBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 代码偏好 & 备份 -->
+      <section class="tab-panel" id="tab-style">
+        <header class="panel-header">
+          <div>
+            <h1>代码偏好 &amp; 备份</h1>
+            <p class="subtitle">从你的手写作业离线提炼极简规则（&lt;60 行），也可一键单向导出 Markdown 给 Obsidian 冷备份。</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="section-head" style="flex-wrap:wrap">
+            <h3>个人代码偏好规则 (<code>shared/rules/coding-style.md</code>)</h3>
+            <div class="btn-group">
+              <button class="btn-secondary btn-sm" id="btnPickStyleDir">扫描指定文件夹</button>
+              <button class="btn-secondary btn-sm" id="btnScanHotStyle">扫描热工作区</button>
+              <button class="btn-secondary btn-sm" id="btnScanColdStyle">扫描冷桶历史作业</button>
+              <button class="btn-secondary btn-sm" id="btnExportSamplePack">导出手写样本给 AI 精修</button>
+              <button class="btn-primary btn-sm" id="btnSaveStyle">保存偏好</button>
+            </div>
+          </div>
+          <textarea id="styleEditor" class="code-editor" rows="16" spellcheck="false"></textarea>
+        </div>
+
+        <div class="card">
+          <h3>Obsidian 可选冷备份（单向导出纯 Markdown）</h3>
+          <div class="form-row">
+            <label class="grow">
+              <span class="label-inline-text">导出目录（留空默认 <code>obsidian-backup/</code>）</span>
+              <input type="text" id="obsTargetDir" placeholder="留空则导出到当前根目录下的 obsidian-backup" />
+            </label>
+            <button class="btn-secondary align-end" id="btnPickObsDir">浏览...</button>
+            <button class="btn-primary align-end" id="btnExportObs">一键导出</button>
+            <button class="btn-ghost align-end" id="btnOpenObs">打开目录</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 工作站接入 -->
+      <section class="tab-panel" id="tab-workstations">
+        <header class="panel-header">
+          <div>
+            <h1>工作站接入 &amp; 换机一键恢复</h1>
+            <p class="subtitle">Antigravity / Codex / DeepSeek Harness 共用同一份归档库、代码偏好与通用 Skill。</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn-secondary" id="btnOpenSkillsDir">打开共享 Skill 目录</button>
+            <button class="btn-ghost" id="btnRefreshWs">刷新状态</button>
+          </div>
+        </header>
+
+        <div class="ws-grid" id="wsGrid"></div>
+
+        <div class="card">
+          <h3>一键接入 / 重装系统恢复</h3>
+          <p class="muted">修改任何外部工作站配置文件前都会自动生成 <code>.bak-时间戳</code> 备份，并自动为 <code>dsh</code> 写入本机绝对路径、为 Antigravity 同步规则插件。</p>
+          <div class="check-row">
+            <label><input type="checkbox" id="chkWsAntigravity" checked /> Antigravity</label>
+            <label><input type="checkbox" id="chkWsCodex" checked /> Codex</label>
+            <label><input type="checkbox" id="chkWsDsh" checked /> DeepSeek Harness (dsh)</label>
+          </div>
+          <div class="check-row">
+            <label><input type="checkbox" id="chkSyncSkills" checked /> 同步 <code>shared/skills/</code> 通用技能</label>
+            <label><input type="checkbox" id="chkSyncRules" checked /> 同步代码偏好到三端规则与热工作区</label>
+            <label><input type="checkbox" id="chkShortcuts" /> 在桌面创建快捷方式（无黑框 App + 热工作区）</label>
+          </div>
+          <div class="card-actions">
+            <button class="btn-secondary" id="btnPreviewWs">预览即将执行的改动</button>
+            <button class="btn-primary" id="btnApplyWs">确认并应用接入</button>
+          </div>
+          <pre class="preview-log hidden" id="wsPreviewLog"></pre>
+        </div>
+
+        <div class="card">
+          <h3>导出纯净换机迁移包（剔除 .venv / 缓存 / 测试文件）</h3>
+          <p class="muted">仅打包 <code>app/</code>、<code>vault.db</code>、<code>workspace/</code>、<code>archives/</code>、<code>shared/</code> 与启动脚本，重装系统或换新电脑直接拷走即可用。</p>
+          <div class="form-row">
+            <input type="text" id="portableTargetDir" class="grow" placeholder="例如：E:\Backup\GarbageCan_Portable" />
+            <button class="btn-secondary" id="btnPickPortableDir">浏览...</button>
+            <button class="btn-primary" id="btnExportPortable">一键导出迁移包</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>共享通用技能列表 (<code>shared/skills/</code>)</h3>
+          <div id="sharedSkillsList" class="skills-list"></div>
+        </div>
+
+        <div class="card">
+          <h3>发现本机其他工作站的通用 Skill</h3>
+          <p class="muted">一键汇入 <code>shared/skills/</code>，之后再点「确认并应用接入」即可三端通用。</p>
+          <div id="externalSkillsList" class="skills-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast-host" id="toastHost"></div>
+
+  <!-- 通用确认弹窗 -->
+  <div class="modal-backdrop hidden" id="confirmModal" role="dialog" aria-modal="true">
+    <div class="modal-box">
+      <h3 id="confirmTitle">确认操作</h3>
+      <p id="confirmMessage" class="modal-msg"></p>
+      <label class="check-inline hidden" id="confirmCheckWrap" style="margin-top:12px">
+        <input type="checkbox" id="confirmCheck" />
+        <span id="confirmCheckLabel"></span>
+      </label>
+      <div class="card-actions">
+        <button class="btn-ghost" id="confirmCancel">取消</button>
+        <button class="btn-primary" id="confirmOk">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- L1 提炼笔记 / 样本包通用文本弹窗 -->
+  <div class="modal-backdrop hidden" id="textModal" role="dialog" aria-modal="true">
+    <div class="modal-box modal-wide">
+      <div class="section-head">
+        <h3 id="textModalTitle">编辑内容</h3>
+        <button class="btn-ghost btn-sm" id="textModalClose">关闭</button>
+      </div>
+      <textarea id="textModalEditor" class="code-editor" rows="16" spellcheck="false"></textarea>
+      <div class="card-actions">
+        <button class="btn-secondary" id="textModalCopy">复制全部</button>
+        <button class="btn-primary hidden" id="textModalSave">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <script>window.__GC_TOKEN__ = "__GC_TOKEN_VALUE__";</script>
+  <script src="/app.js"></script>
+</body>
+</html>

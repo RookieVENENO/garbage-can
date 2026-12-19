@@ -1,0 +1,37 @@
+# Virtual environment & build artifacts
+.venv/
+venv/
+app/
+app_v11/
+_build/
+_dist/
+dist/
+build/
+*.spec.bak
+
+# Local runtime data & personal archives
+*.db
+*.db-wal
+*.db-shm
+workspace/
+archives/
+restored/
+obsidian-backup/
+shared/rules/coding-style.md
+.edge_app_profile/
+*.bak-*
+
+# Local upgrade scripts (not needed for fresh clones/installs)
+Upgrade-To-v11.bat
+Upgrade-To-v11.ps1
+
+# Python / pytest / OS noise
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

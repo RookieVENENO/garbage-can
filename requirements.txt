@@ -1,0 +1,9 @@
+pymupdf
+python-pptx
+python-docx
+openpyxl
+jieba
+mcp>=2.0
+pywebview>=6.0
+pyinstaller
+pytest
