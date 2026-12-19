@@ -662,6 +662,14 @@ button {
   padding: 20px;
 }
 
+.modal-layer-mid {
+  z-index: 10010;
+}
+
+.modal-layer-top {
+  z-index: 10020;
+}
+
 .modal-box {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -791,4 +799,452 @@ button {
 .label-inline-text {
   display: inline;
   white-space: nowrap;
+}
+
+/* v1.2 垃圾桶图标按钮、分段切换、解冻按钮与图形化冷区文件管理器 */
+.btn-icon, .btn-icon-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.btn-icon svg, .btn-icon-danger svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.btn-icon:hover {
+  background: #f0f3f7;
+  color: var(--text);
+}
+
+.btn-icon-danger {
+  background: #fef2f2;
+  color: var(--danger);
+  border-color: #fecaca;
+}
+
+.btn-icon-danger:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #b91c1c;
+}
+
+.btn-thaw {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+  border-radius: 7px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.btn-thaw:hover {
+  background: #fef3c7;
+  border-color: #f59e0b;
+}
+
+.btn-thaw.btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.btn-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.btn-with-icon svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.seg-tabs {
+  display: inline-flex;
+  gap: 4px;
+  background: #f1f5f9;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+}
+
+.seg-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.seg-tab:hover {
+  color: var(--text);
+}
+
+.seg-tab.active {
+  background: #fff;
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.count-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.seg-tab.active .count-pill {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.count-pill-trash.has-items {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.trash-tip {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 12px;
+}
+
+.stat-trash-active {
+  color: #fca5a5 !important;
+}
+
+.action-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+/* 图形化冷区文件管理器 Modal */
+.modal-explorer {
+  max-width: min(1080px, 95vw);
+  width: min(1080px, 95vw);
+  height: min(84vh, 740px);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.exp-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  background: #fafbfd;
+}
+
+.exp-title-group {
+  min-width: 0;
+}
+
+.exp-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exp-title-row h3 {
+  margin: 0;
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 380px;
+}
+
+.exp-header-icon {
+  display: inline-flex;
+  color: #2563eb;
+}
+
+.exp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: #fff;
+  flex-wrap: wrap;
+}
+
+.exp-breadcrumbs {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #f8fafc;
+  font-size: 12px;
+  min-height: 30px;
+}
+
+.exp-crumb {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.exp-crumb:hover {
+  background: #dbeafe;
+}
+
+.exp-crumb.current {
+  color: var(--text);
+  cursor: default;
+}
+
+.exp-crumb.current:hover {
+  background: transparent;
+}
+
+.exp-crumb-sep {
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.exp-search {
+  width: 210px;
+  padding: 5px 10px !important;
+  font-size: 12px !important;
+}
+
+.exp-cat-select {
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+
+.exp-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 248px 1fr;
+}
+
+.exp-tree {
+  border-right: 1px solid var(--border);
+  background: #f8fafc;
+  overflow-y: auto;
+  padding: 8px 6px;
+}
+
+.exp-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+  user-select: none;
+}
+
+.exp-tree-row:hover {
+  background: #e2e8f0;
+}
+
+.exp-tree-row.active {
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.exp-twisty {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #64748b;
+  flex-shrink: 0;
+  font-size: 10px;
+}
+
+.exp-tree-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.exp-tree-count {
+  font-size: 11px;
+  color: #64748b;
+  flex-shrink: 0;
+}
+
+.exp-list-wrap {
+  overflow-y: auto;
+  background: #fff;
+  padding: 6px 10px;
+}
+
+.exp-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.exp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px 86px 136px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid #f1f5f9;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.exp-row:hover {
+  background: #f8fafc;
+}
+
+.exp-row.is-dir {
+  cursor: pointer;
+}
+
+.exp-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.exp-name-main {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.exp-name-sub {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exp-file-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.exp-file-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.exp-ico-folder { background: #fef3c7; color: #d97706; }
+.exp-ico-pdf { background: #fee2e2; color: #dc2626; }
+.exp-ico-doc { background: #dbeafe; color: #2563eb; }
+.exp-ico-code { background: #ede9fe; color: #7c3aed; }
+.exp-ico-text { background: #dcfce7; color: #15803d; }
+.exp-ico-xlsx { background: #d1fae5; color: #059669; }
+.exp-ico-binary { background: #f1f5f9; color: #475569; }
+
+.exp-size-cell {
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.exp-ops-cell {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.exp-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  background: #fafbfd;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.exp-empty {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+@media (max-width: 780px) {
+  .exp-body {
+    grid-template-columns: 1fr;
+  }
+  .exp-tree {
+    max-height: 160px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .exp-row {
+    grid-template-columns: minmax(0, 1fr) 74px 116px;
+  }
+  .exp-status-col {
+    display: none;
+  }
 }

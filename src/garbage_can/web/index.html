@@ -16,13 +16,13 @@
         </div>
         <div>
           <div class="brand-title">Garbage Can</div>
-          <div class="brand-sub">课程工作站 · 极简归档 v1.1</div>
+          <div class="brand-sub">课程工作站 · 极简归档 v1.2</div>
         </div>
       </div>
 
       <nav class="nav" role="tablist">
         <button class="nav-btn active" data-tab="hot" role="tab">热工作区</button>
-        <button class="nav-btn" data-tab="archive" role="tab">一键归档</button>
+        <button class="nav-btn" data-tab="archive" role="tab">冷桶与归档</button>
         <button class="nav-btn" data-tab="search" role="tab">搜索与找回</button>
         <button class="nav-btn" data-tab="style" role="tab">代码偏好 &amp; 备份</button>
         <button class="nav-btn" data-tab="workstations" role="tab">工作站接入</button>
@@ -38,6 +38,7 @@
         <div class="stat-row"><span>压缩总计</span><strong id="statComp">0 B</strong></div>
         <div class="stat-row"><span>累计瘦身</span><strong id="statSaved">0 B</strong></div>
         <div class="stat-row"><span>热区项目</span><strong id="statHot">0</strong></div>
+        <div class="stat-row"><span>回收站</span><strong id="statTrash">0</strong></div>
         <div class="stat-path" id="statRoot" title="数据根目录">加载中...</div>
       </div>
 
@@ -157,11 +158,22 @@
         </div>
 
         <div class="card">
-          <div class="section-head">
-            <h3>已有冷归档</h3>
-            <button class="btn-ghost btn-sm" id="btnRefreshArchives">刷新</button>
+          <div class="section-head" style="flex-wrap:wrap">
+            <div class="seg-tabs" role="tablist" aria-label="冷桶视图切换">
+              <button class="seg-tab active" id="btnViewCold" type="button">
+                冷桶归档 <span class="count-pill" id="coldCountBadge">0</span>
+              </button>
+              <button class="seg-tab" id="btnViewTrash" type="button">
+                回收站 <span class="count-pill count-pill-trash" id="trashCountBadge">0</span>
+              </button>
+            </div>
+            <div class="btn-group">
+              <button class="btn-danger btn-sm hidden" id="btnEmptyTrash" type="button">清空回收站</button>
+              <button class="btn-ghost btn-sm" id="btnRefreshArchives" type="button">刷新</button>
+            </div>
           </div>
-          <div class="table-wrap">
+
+          <div class="table-wrap" id="coldArchivesWrap">
             <table class="data-table">
               <thead>
                 <tr>
@@ -171,10 +183,27 @@
                   <th>文件数</th>
                   <th>跳过</th>
                   <th>压缩后</th>
-                  <th>操作</th>
+                  <th style="min-width:196px">操作</th>
                 </tr>
               </thead>
               <tbody id="archiveTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="table-wrap hidden" id="trashArchivesWrap">
+            <div class="trash-tip">回收站中的归档暂不参与 AI 检索与导出，可随时一键恢复回冷桶；彻底删除后才释放磁盘空间。</div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>名称</th>
+                  <th>学期</th>
+                  <th>文件数</th>
+                  <th>压缩体积</th>
+                  <th>删除时间</th>
+                  <th style="min-width:130px">操作</th>
+                </tr>
+              </thead>
+              <tbody id="trashTableBody"></tbody>
             </table>
           </div>
         </div>
@@ -329,8 +358,8 @@
 
   <div class="toast-host" id="toastHost"></div>
 
-  <!-- 通用确认弹窗 -->
-  <div class="modal-backdrop hidden" id="confirmModal" role="dialog" aria-modal="true">
+  <!-- 通用确认弹窗（最高层 z-index） -->
+  <div class="modal-backdrop modal-layer-top hidden" id="confirmModal" role="dialog" aria-modal="true">
     <div class="modal-box">
       <h3 id="confirmTitle">确认操作</h3>
       <p id="confirmMessage" class="modal-msg"></p>
@@ -345,8 +374,60 @@
     </div>
   </div>
 
-  <!-- L1 提炼笔记 / 样本包通用文本弹窗 -->
-  <div class="modal-backdrop hidden" id="textModal" role="dialog" aria-modal="true">
+  <!-- 图形化冷区文件管理器 Modal -->
+  <div class="modal-backdrop hidden" id="explorerModal" role="dialog" aria-modal="true" aria-labelledby="expTitle">
+    <div class="modal-box modal-explorer">
+      <div class="exp-header">
+        <div class="exp-title-group">
+          <div class="exp-title-row">
+            <span class="exp-header-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            </span>
+            <h3 id="expTitle">冷区文件管理器</h3>
+            <span class="badge" id="expMetaBadge">-</span>
+          </div>
+          <div class="muted" id="expSubMeta"></div>
+        </div>
+        <div class="btn-group">
+          <button class="btn-thaw btn-sm" id="expBtnThaw" type="button">一键解冻回工作区</button>
+          <button class="btn-secondary btn-sm" id="expBtnDigest" type="button">L1 提炼笔记</button>
+          <button class="btn-secondary btn-sm" id="expBtnSkeleton" type="button">复制骨架</button>
+          <button class="btn-secondary btn-sm" id="expBtnRestoreFull" type="button">还原整包</button>
+          <button class="btn-ghost btn-sm" id="expBtnClose" type="button">关闭</button>
+        </div>
+      </div>
+
+      <div class="exp-toolbar">
+        <button class="btn-ghost btn-sm" id="expBtnUp" type="button" title="返回上级目录">↑ 上级</button>
+        <div class="exp-breadcrumbs" id="expBreadcrumbs"></div>
+        <input type="text" id="expSearchInput" class="exp-search" placeholder="在当前归档内搜文件名..." />
+        <select id="expCategoryFilter" class="exp-cat-select" aria-label="文件类型筛选">
+          <option value="">全部类型</option>
+          <option value="pdf">PDF</option>
+          <option value="doc">Word / PPT</option>
+          <option value="code">代码 / Notebook</option>
+          <option value="text">文本与笔记</option>
+          <option value="xlsx">表格</option>
+          <option value="binary">二进制与媒体</option>
+        </select>
+      </div>
+
+      <div class="exp-body">
+        <aside class="exp-tree" id="expTree" aria-label="归档目录树"></aside>
+        <div class="exp-list-wrap">
+          <div class="exp-list" id="expList"></div>
+        </div>
+      </div>
+
+      <div class="exp-footer">
+        <span id="expStatusBar">准备就绪</span>
+        <span class="muted">提示：单击文件夹进入，双击或点「预览」查看提取正文，按 Esc 关闭</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- L1 提炼笔记 / 样本包 / 文件预览通用文本弹窗（中层 z-index） -->
+  <div class="modal-backdrop modal-layer-mid hidden" id="textModal" role="dialog" aria-modal="true">
     <div class="modal-box modal-wide">
       <div class="section-head">
         <h3 id="textModalTitle">编辑内容</h3>

@@ -30,11 +30,15 @@ from .archiver import (
     archive_directory,
     clear_restored,
     delete_archive,
+    empty_trash,
     export_archive_skeleton,
     export_portable_bundle,
+    purge_trash_archive,
     restore_archive,
     restore_file,
+    restore_from_trash,
     scan_preview,
+    trash_archive,
 )
 from .db import VaultDB
 from .obsidian_export import export_to_obsidian
@@ -332,6 +336,24 @@ def _make_handler(state: _AppState, web_dir: Path):
                 self._send_json(200, {"items": state.db.list_archives(semester=sem)})
                 return
 
+            if path == "/api/trash":
+                self._send_json(200, {"items": state.db.list_archives(only_deleted=True)})
+                return
+
+            if path == "/api/archive/file-text":
+                aid = (qs.get("id") or [""])[0]
+                rel = (qs.get("rel_path") or [""])[0]
+                arch = state.db.get_archive(aid)
+                if not arch:
+                    self._send_json(404, {"error": "archive not found"})
+                    return
+                txt = state.db.get_file_text(aid, rel)
+                if txt is None:
+                    self._send_json(404, {"error": "file not found"})
+                    return
+                self._send_json(200, {"id": aid, "rel_path": rel, "text": txt, "has_text": bool(txt.strip())})
+                return
+
             if path == "/api/archive/files":
                 aid = (qs.get("id") or [""])[0]
                 arch = state.db.get_archive(aid)
@@ -450,7 +472,7 @@ def _make_handler(state: _AppState, web_dir: Path):
                     rel_path=str(data.get("rel_path") or ""),
                     course=str(data.get("course") or ""),
                     tags=str(data.get("tags") or ""),
-                    remove_source=bool(data.get("remove_source", False)),
+                    remove_source=bool(data.get("remove_source", True)),
                 )
                 self._send_json(200, res)
                 return
@@ -567,9 +589,35 @@ def _make_handler(state: _AppState, web_dir: Path):
                 self._send_json(200, {"ok": True, "id": aid})
                 return
 
+            if path == "/api/archive/trash":
+                res = trash_archive(root, str(data.get("id") or ""))
+                self._send_json(200, {"ok": True, "archive": res})
+                return
+
             if path == "/api/archive/delete":
-                ok = delete_archive(root, str(data.get("id") or ""), delete_zip=bool(data.get("delete_zip", True)))
+                aid = str(data.get("id") or "")
+                if bool(data.get("permanent", False)):
+                    ok = delete_archive(root, aid, delete_zip=bool(data.get("delete_zip", True)))
+                    self._send_json(200, {"ok": ok, "trashed": False})
+                else:
+                    res = trash_archive(root, aid)
+                    self._send_json(200, {"ok": True, "trashed": True, "archive": res})
+                return
+
+            if path == "/api/trash/restore":
+                res = restore_from_trash(root, str(data.get("id") or ""))
+                self._send_json(200, {"ok": True, "archive": res})
+                return
+
+            if path == "/api/trash/purge":
+                ok = purge_trash_archive(root, str(data.get("id") or ""))
                 self._send_json(200, {"ok": ok})
+                return
+
+            if path == "/api/trash/empty":
+                res = empty_trash(root)
+                res["freed_human"] = human_bytes(int(res.get("freed_bytes") or 0))
+                self._send_json(200, res)
                 return
 
             if path == "/api/restore":
@@ -588,7 +636,7 @@ def _make_handler(state: _AppState, web_dir: Path):
                 )
                 if data.get("reveal", False):
                     _open_in_explorer(dest_dir, select_file=False)
-                self._send_json(200, {"restored_dir": str(dest_dir)})
+                self._send_json(200, {"restored_dir": str(dest_dir), "name": dest_dir.name})
                 return
 
             if path == "/api/restored/clear":

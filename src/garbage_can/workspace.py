@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -135,9 +136,9 @@ def archive_hot_project(
     rel_path: str,
     course: str = "",
     tags: str = "",
-    remove_source: bool = False,
+    remove_source: bool = True,
 ) -> dict[str, Any]:
-    """将热区项目压入冷桶；默认保留热区目录，仅在显式要求时清理。"""
+    """将热区项目压入冷桶；默认在校验冷桶 ZIP 完整后直接移出热区（随时可一键解冻）。"""
     proj_path = safe_join(root, rel_path)
     ws_resolved = get_workspace_dir(root).resolve()
     try:
@@ -170,14 +171,22 @@ def archive_hot_project(
         if remove_source and arch and arch.get("id"):
             zip_rel = arch.get("zip_rel_path") or ""
             zp = from_rel(root, zip_rel) if zip_rel else None
+            zip_ok = False
+            expected_files = int(arch.get("file_count") or 0)
             if zp and zp.is_file() and zp.stat().st_size > 0:
+                try:
+                    with zipfile.ZipFile(zp, mode="r") as zf:
+                        zip_ok = len(zf.namelist()) >= expected_files
+                except Exception:
+                    zip_ok = False
+            if zip_ok:
                 try:
                     safe_rmtree(proj_path, ignore_errors=False)
                     removed_source = True
                 except Exception as exc:
                     remove_warning = f"冷桶归档已完整成功，但移除热区原目录时部分文件被占用未能删净：{exc}"
             else:
-                remove_warning = "冷桶归档记录已生成，但未检测到有效 ZIP 文件，已保留热区原目录"
+                remove_warning = "冷桶归档记录已生成，但 ZIP 校验未通过，已安全保留热区原目录"
 
         return {**arch, "removed_source": removed_source, "remove_warning": remove_warning}
     finally:

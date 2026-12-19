@@ -89,7 +89,9 @@ CREATE TABLE IF NOT EXISTS archives (
     file_count INTEGER NOT NULL DEFAULT 0,
     skipped_count INTEGER NOT NULL DEFAULT 0,
     digest_md TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT '',
+    orig_zip_rel_path TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS archive_files (
@@ -162,6 +164,11 @@ class VaultDB:
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(archives)").fetchall()}
+            if "deleted_at" not in cols:
+                conn.execute("ALTER TABLE archives ADD COLUMN deleted_at TEXT NOT NULL DEFAULT ''")
+            if "orig_zip_rel_path" not in cols:
+                conn.execute("ALTER TABLE archives ADD COLUMN orig_zip_rel_path TEXT NOT NULL DEFAULT ''")
 
     def insert_archive(self, row: dict[str, Any]) -> None:
         with self.connect() as conn:
@@ -256,19 +263,85 @@ class VaultDB:
         with self.connect() as c:
             return _do(c)
 
-    def list_archives(self, semester: str = "") -> list[dict[str, Any]]:
+    def list_archives(
+        self,
+        semester: str = "",
+        include_deleted: bool = False,
+        only_deleted: bool = False,
+    ) -> list[dict[str, Any]]:
         with self.connect() as conn:
-            if semester:
-                rows = conn.execute(
-                    "SELECT * FROM archives WHERE semester = ? ORDER BY created_at DESC",
-                    (semester,),
-                ).fetchall()
+            if only_deleted:
+                if semester:
+                    rows = conn.execute(
+                        "SELECT * FROM archives WHERE deleted_at != '' AND semester = ? ORDER BY deleted_at DESC",
+                        (semester,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM archives WHERE deleted_at != '' ORDER BY deleted_at DESC"
+                    ).fetchall()
+            elif include_deleted:
+                if semester:
+                    rows = conn.execute(
+                        "SELECT * FROM archives WHERE semester = ? ORDER BY created_at DESC",
+                        (semester,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM archives ORDER BY semester DESC, created_at DESC"
+                    ).fetchall()
             else:
-                rows = conn.execute("SELECT * FROM archives ORDER BY semester DESC, created_at DESC").fetchall()
+                if semester:
+                    rows = conn.execute(
+                        "SELECT * FROM archives WHERE deleted_at = '' AND semester = ? ORDER BY created_at DESC",
+                        (semester,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM archives WHERE deleted_at = '' ORDER BY semester DESC, created_at DESC"
+                    ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_archive(self, archive_id: str) -> dict[str, Any] | None:
+    def get_archive(self, archive_id: str, include_deleted: bool = False) -> dict[str, Any] | None:
         with self.connect() as conn:
+            if include_deleted:
+                row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM archives WHERE id = ? AND deleted_at = ''",
+                    (archive_id,),
+                ).fetchone()
+            return dict(row) if row else None
+
+    def mark_archive_trashed(
+        self,
+        archive_id: str,
+        deleted_at: str,
+        trash_zip_rel_path: str,
+        orig_zip_rel_path: str,
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE archives
+                SET deleted_at = ?, zip_rel_path = ?, orig_zip_rel_path = ?
+                WHERE id = ?
+                """,
+                (deleted_at, trash_zip_rel_path, orig_zip_rel_path, archive_id),
+            )
+            row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
+            return dict(row) if row else None
+
+    def mark_archive_restored(self, archive_id: str, zip_rel_path: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE archives
+                SET deleted_at = '', zip_rel_path = ?, orig_zip_rel_path = ''
+                WHERE id = ?
+                """,
+                (zip_rel_path, archive_id),
+            )
             row = conn.execute("SELECT * FROM archives WHERE id = ?", (archive_id,)).fetchone()
             return dict(row) if row else None
 
@@ -353,7 +426,7 @@ class VaultDB:
                         JOIN chunks ON chunks.id = CAST(chunks_fts.chunk_id AS INTEGER)
                         JOIN archive_files ON archive_files.id = chunks.file_id
                         JOIN archives ON archives.id = chunks.archive_id
-                        WHERE chunks_fts MATCH ? {where_aid}
+                        WHERE chunks_fts MATCH ? AND archives.deleted_at = '' {where_aid}
                         ORDER BY score ASC
                         LIMIT ?
                         """,
@@ -409,7 +482,7 @@ class VaultDB:
                         archives.course
                     FROM archive_files
                     JOIN archives ON archives.id = archive_files.archive_id
-                    WHERE (
+                    WHERE archives.deleted_at = '' AND (
                         archive_files.rel_path LIKE ?
                         OR archives.name LIKE ?
                         OR archives.course LIKE ?
@@ -457,9 +530,26 @@ class VaultDB:
                     COALESCE(SUM(file_count), 0) AS file_count,
                     COALESCE(SUM(skipped_count), 0) AS skipped_count
                 FROM archives
+                WHERE deleted_at = ''
                 """
             ).fetchone()
-            c = conn.execute("SELECT COUNT(*) AS chunk_count FROM chunks").fetchone()
+            c = conn.execute(
+                """
+                SELECT COUNT(*) AS chunk_count
+                FROM chunks
+                JOIN archives ON archives.id = chunks.archive_id
+                WHERE archives.deleted_at = ''
+                """
+            ).fetchone()
+            t = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS trash_count,
+                    COALESCE(SUM(compressed_bytes), 0) AS trash_bytes
+                FROM archives
+                WHERE deleted_at != ''
+                """
+            ).fetchone()
             db_bytes = self.db_path.stat().st_size if self.db_path.is_file() else 0
             return {
                 "archive_count": int(a["archive_count"]),
@@ -469,6 +559,8 @@ class VaultDB:
                 "original_bytes": int(a["original_bytes"]),
                 "skipped_bytes": int(a["skipped_bytes"]),
                 "compressed_bytes": int(a["compressed_bytes"]),
+                "trash_count": int(t["trash_count"]),
+                "trash_bytes": int(t["trash_bytes"]),
                 "db_bytes": int(db_bytes),
             }
 

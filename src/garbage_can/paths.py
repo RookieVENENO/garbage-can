@@ -86,6 +86,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 LAYOUT_DIRS = (
     "workspace",
     "archives",
+    "trash",
     "restored",
     "obsidian-backup",
     "shared/rules",
@@ -188,6 +189,10 @@ def get_db_path(root: Path) -> Path:
 
 def get_archives_dir(root: Path) -> Path:
     return root / "archives"
+
+
+def get_trash_dir(root: Path) -> Path:
+    return root / "trash"
 
 
 def get_workspace_dir(root: Path) -> Path:

@@ -4,7 +4,50 @@
   let arcPollTimer = null;
   let arcQueue = [];
   let currentArchiveId = "";
+  let coldViewMode = "cold"; // "cold" | "trash"
   const hotArchiving = new Set();
+
+  // 图形化冷区文件管理器状态
+  const expState = {
+    archive: null,
+    files: [],
+    tree: null,
+    currentDir: "",
+    expandedDirs: new Set([""]),
+    filterText: "",
+    filterCat: "",
+  };
+
+  // 紧凑 SVG 图标集合
+  const SVG_TRASH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+  const SVG_FOLDER = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+  const SVG_FILE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+  const SVG_CODE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
+  const SVG_TABLE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`;
+  const SVG_TEXT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>`;
+  const SVG_BIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`;
+
+  function fmtDateShort(iso) {
+    if (!iso) return "-";
+    try {
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return String(iso).slice(0, 16);
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch (_e) {
+      return String(iso).slice(0, 16);
+    }
+  }
+
+  function catIconMeta(cat) {
+    const c = String(cat || "binary").toLowerCase();
+    if (c === "pdf") return { cls: "exp-ico-pdf", svg: SVG_FILE, group: "pdf" };
+    if (c === "docx" || c === "pptx") return { cls: "exp-ico-doc", svg: SVG_TEXT, group: "doc" };
+    if (c === "code" || c === "notebook") return { cls: "exp-ico-code", svg: SVG_CODE, group: "code" };
+    if (c === "xlsx") return { cls: "exp-ico-xlsx", svg: SVG_TABLE, group: "xlsx" };
+    if (c === "text") return { cls: "exp-ico-text", svg: SVG_TEXT, group: "text" };
+    return { cls: "exp-ico-binary", svg: SVG_BIN, group: "binary" };
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -174,7 +217,11 @@
       const tab = btn.dataset.tab;
       $(`tab-${tab}`).classList.add("active");
       if (tab === "hot") loadHot();
-      if (tab === "archive" || tab === "search") loadArchives();
+      if (tab === "archive") {
+        loadArchives();
+        loadTrash();
+      }
+      if (tab === "search") loadArchives();
       if (tab === "style") loadStyle();
       if (tab === "workstations") loadWorkstations();
     });
@@ -190,6 +237,16 @@
       $("statComp").textContent = fmtBytes(st.compressed_bytes);
       $("statSaved").textContent = fmtBytes(saved);
       $("statHot").textContent = st.hot_count;
+      const trashCount = Number(st.trash_count || 0);
+      if ($("statTrash")) {
+        $("statTrash").textContent = trashCount;
+        $("statTrash").classList.toggle("stat-trash-active", trashCount > 0);
+      }
+      if ($("coldCountBadge")) $("coldCountBadge").textContent = st.archive_count;
+      if ($("trashCountBadge")) {
+        $("trashCountBadge").textContent = trashCount;
+        $("trashCountBadge").classList.toggle("has-items", trashCount > 0);
+      }
       $("statRoot").textContent = st.root;
       if ($("obsTargetDir") && st.root) {
         $("obsTargetDir").placeholder = `留空则导出到 ${st.root}\\obsidian-backup`;
@@ -247,9 +304,8 @@
           if (hotArchiving.has(relPath)) return;
           const name = b.dataset.hotName;
           const ans = await showConfirm(
-            `将「${name}」压缩归档到冷桶？`,
-            "转入冷桶",
-            "归档校验通过后移出热区原目录（默认保留原目录）"
+            `将「${name}」压缩归档入冷桶并移出热工作区？\n校验冷桶 ZIP 完整后会自动清空热区副本，日后随时可「一键解冻」回到热工作区。`,
+            "转入冷桶"
           );
           if (!ans.ok) return;
           hotArchiving.add(relPath);
@@ -259,13 +315,13 @@
             const res = await apiPost("/api/hot/archive", {
               rel_path: relPath,
               course: name,
-              remove_source: ans.checked,
+              remove_source: true,
             });
             if (res.remove_warning) {
               console.warn("[GarbageCan]", res.remove_warning);
               toast(`已归档「${name}」(${fmtBytes(res.compressed_bytes)})，但移出热区原目录未删净（可能有文件正被占用）`, "err");
             } else {
-              toast(`已归档「${name}」(${fmtBytes(res.compressed_bytes)})${res.removed_source ? "，已移出热区" : ""}`, "ok");
+              toast(`已转入冷桶「${name}」(${fmtBytes(res.compressed_bytes)})，已移出热区`, "ok");
             }
           } catch (e) {
             toast("归档失败：" + e.message, "err");
@@ -370,6 +426,37 @@
     }
   }
 
+  function switchColdView(mode) {
+    coldViewMode = mode === "trash" ? "trash" : "cold";
+    const isTrash = coldViewMode === "trash";
+    $("btnViewCold").classList.toggle("active", !isTrash);
+    $("btnViewTrash").classList.toggle("active", isTrash);
+    $("coldArchivesWrap").classList.toggle("hidden", isTrash);
+    $("trashArchivesWrap").classList.toggle("hidden", !isTrash);
+    $("btnEmptyTrash").classList.toggle("hidden", !isTrash);
+    if (isTrash) {
+      loadTrash();
+    } else {
+      loadArchives();
+    }
+  }
+
+  async function thawArchiveToHot(aid, name) {
+    const ans = await showConfirm(
+      `将冷归档「${name}」整包解冻还原回热工作区 workspace/？\n（如热区已存在同名目录，会自动加“(解冻)”后缀避免覆盖。）`,
+      "一键解冻回工作区"
+    );
+    if (!ans.ok) return;
+    try {
+      const r = await apiPost("/api/restore-all", { archive_id: aid, to_workspace: true, reveal: true });
+      toast(`已解冻回热工作区：${r.restored_dir}`, "ok");
+      loadHot();
+      loadStatus();
+    } catch (e) {
+      toast("解冻失败：" + e.message, "err");
+    }
+  }
+
   async function loadArchives() {
     try {
       const data = await apiGet("/api/archives");
@@ -379,6 +466,7 @@
       filter.innerHTML = `<option value="">全部归档</option>` +
         data.items.map((a) => `<option value="${esc(a.id)}">${esc(a.semester)} / ${esc(a.name)}</option>`).join("");
       filter.value = curVal;
+      if ($("coldCountBadge")) $("coldCountBadge").textContent = data.items.length;
 
       if (!data.items.length) {
         body.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px">冷桶暂无归档</td></tr>`;
@@ -395,32 +483,41 @@
           <td>${a.skipped_count} (${fmtBytes(a.skipped_bytes)})</td>
           <td>${fmtBytes(a.compressed_bytes)}</td>
           <td>
-            <div class="btn-group">
-              <button class="btn-secondary btn-sm" data-view-files="${esc(a.id)}">清单</button>
-              <button class="btn-danger btn-sm" data-del-arch="${esc(a.id)}" data-del-name="${esc(a.name)}">删</button>
+            <div class="action-cell">
+              <button class="btn-secondary btn-sm btn-with-icon" type="button" data-browse-arch="${esc(a.id)}" title="打开图形化冷区文件管理器">${SVG_FOLDER}<span>浏览</span></button>
+              <button class="btn-thaw btn-sm" type="button" data-thaw-arch="${esc(a.id)}" data-thaw-name="${esc(a.name)}" title="整包解冻回到热工作区">解冻</button>
+              <button class="btn-icon-danger" type="button" data-trash-arch="${esc(a.id)}" data-trash-name="${esc(a.name)}" title="移入回收站" aria-label="移入回收站">${SVG_TRASH}</button>
             </div>
           </td>
         </tr>`
         )
         .join("");
 
-      body.querySelectorAll("[data-view-files]").forEach((b) => {
-        b.addEventListener("click", () => {
-          document.querySelector('[data-tab="search"]').click();
-          openArchiveFiles(b.dataset.viewFiles);
-        });
+      body.querySelectorAll("[data-browse-arch]").forEach((b) => {
+        b.addEventListener("click", () => openColdExplorer(b.dataset.browseArch));
       });
-      body.querySelectorAll("[data-del-arch]").forEach((b) => {
+      body.querySelectorAll("[data-thaw-arch]").forEach((b) => {
+        b.addEventListener("click", () => thawArchiveToHot(b.dataset.thawArch, b.dataset.thawName));
+      });
+      body.querySelectorAll("[data-trash-arch]").forEach((b) => {
         b.addEventListener("click", async () => {
-          const ans = await showConfirm(`确定删除归档「${b.dataset.delName}」及其冷存 ZIP 包？\n此操作不可撤销。`, "删除归档");
+          const name = b.dataset.trashName;
+          const ans = await showConfirm(
+            `将归档「${name}」移入回收站？\n移入后暂不参与 AI 检索，你随时可以在「回收站」中一键恢复。`,
+            "移入回收站"
+          );
           if (!ans.ok) return;
           try {
-            await apiPost("/api/archive/delete", { id: b.dataset.delArch, delete_zip: true });
-            toast("已删除归档", "ok");
+            await apiPost("/api/archive/trash", { id: b.dataset.trashArch });
+            toast(`已移入回收站：「${name}」，可随时找回`, "ok");
+            if (currentArchiveId === b.dataset.trashArch) {
+              closeColdExplorer();
+            }
             loadArchives();
+            loadTrash();
             loadStatus();
           } catch (e) {
-            toast("删除失败：" + e.message, "err");
+            toast("移入回收站失败：" + e.message, "err");
           }
         });
       });
@@ -429,35 +526,391 @@
     }
   }
 
-  async function openArchiveFiles(aid) {
+  async function loadTrash() {
     try {
-      const data = await apiGet(`/api/archive/files?id=${encodeURIComponent(aid)}`);
-      currentArchiveId = aid;
-      $("archiveFilesCard").classList.remove("hidden");
-      $("archiveFilesTitle").textContent = `${data.archive.name} (${data.files.length} 个文件)`;
-      const body = $("archiveFilesBody");
-      body.innerHTML = data.files
+      const data = await apiGet("/api/trash");
+      const items = data.items || [];
+      const body = $("trashTableBody");
+      if ($("trashCountBadge")) {
+        $("trashCountBadge").textContent = items.length;
+        $("trashCountBadge").classList.toggle("has-items", items.length > 0);
+      }
+      if (!items.length) {
+        body.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px">回收站是空的，干干净净 ✨</td></tr>`;
+        return;
+      }
+      body.innerHTML = items
         .map(
-          (f) => `
+          (a) => `
         <tr>
-          <td style="word-break:break-all"><code>${esc(f.rel_path)}</code></td>
-          <td><span class="badge">${esc(f.category)}</span></td>
-          <td>${fmtBytes(f.size_bytes)}</td>
-          <td>${f.has_text ? '<span class="badge badge-ok">正文已索引</span>' : '<span class="badge badge-warn">仅文件名</span>'}</td>
+          <td><strong>${esc(a.name)}</strong><div class="muted">${esc(a.id)}</div></td>
+          <td>${esc(a.semester)}</td>
+          <td>${a.file_count}</td>
+          <td>${fmtBytes(a.compressed_bytes)}</td>
+          <td class="muted">${esc(fmtDateShort(a.deleted_at))}</td>
           <td>
-            <button class="btn-primary btn-sm" data-restore-aid="${esc(aid)}" data-restore-path="${esc(f.rel_path)}">找回</button>
+            <div class="action-cell">
+              <button class="btn-primary btn-sm" type="button" data-restore-trash="${esc(a.id)}" data-restore-name="${esc(a.name)}">恢复</button>
+              <button class="btn-icon-danger" type="button" data-purge-trash="${esc(a.id)}" data-purge-name="${esc(a.name)}" title="彻底删除（不可恢复）" aria-label="彻底删除">${SVG_TRASH}</button>
+            </div>
           </td>
         </tr>`
         )
         .join("");
 
-      body.querySelectorAll("[data-restore-aid]").forEach((b) => {
-        b.addEventListener("click", () => doRestore(b.dataset.restoreAid, b.dataset.restorePath));
+      body.querySelectorAll("[data-restore-trash]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          try {
+            await apiPost("/api/trash/restore", { id: b.dataset.restoreTrash });
+            toast(`已恢复归档「${b.dataset.restoreName}」回冷桶`, "ok");
+            loadTrash();
+            loadArchives();
+            loadStatus();
+          } catch (e) {
+            toast("恢复失败：" + e.message, "err");
+          }
+        });
       });
-      $("archiveFilesCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      body.querySelectorAll("[data-purge-trash]").forEach((b) => {
+        b.addEventListener("click", async () => {
+          const ans = await showConfirm(
+            `彻底删除「${b.dataset.purgeName}」及其冷存 ZIP 包？\n此操作不可撤销，磁盘文件将被永久移除。`,
+            "彻底删除归档"
+          );
+          if (!ans.ok) return;
+          try {
+            await apiPost("/api/trash/purge", { id: b.dataset.purgeTrash });
+            toast(`已彻底删除「${b.dataset.purgeName}」`, "ok");
+            loadTrash();
+            loadStatus();
+          } catch (e) {
+            toast("彻底删除失败：" + e.message, "err");
+          }
+        });
+      });
     } catch (e) {
-      toast("读取文件清单失败：" + e.message, "err");
+      toast("回收站加载失败：" + e.message, "err");
     }
+  }
+
+  // 构建内存目录树
+  function buildFileTree(files) {
+    const root = { name: "", path: "", dirs: new Map(), files: [], totalFiles: 0, totalBytes: 0 };
+    for (const f of files) {
+      const parts = String(f.rel_path || "").split("/").filter(Boolean);
+      if (!parts.length) continue;
+      let node = root;
+      node.totalFiles += 1;
+      node.totalBytes += Number(f.size_bytes || 0);
+      for (let i = 0; i < parts.length - 1; i++) {
+        const seg = parts[i];
+        const nextPath = node.path ? `${node.path}/${seg}` : seg;
+        let child = node.dirs.get(seg);
+        if (!child) {
+          child = { name: seg, path: nextPath, dirs: new Map(), files: [], totalFiles: 0, totalBytes: 0 };
+          node.dirs.set(seg, child);
+        }
+        child.totalFiles += 1;
+        child.totalBytes += Number(f.size_bytes || 0);
+        node = child;
+      }
+      node.files.push({ ...f, fileName: parts[parts.length - 1] });
+    }
+    return root;
+  }
+
+  function findDirNode(tree, path) {
+    if (!path) return tree;
+    const parts = path.split("/").filter(Boolean);
+    let node = tree;
+    for (const seg of parts) {
+      const next = node.dirs.get(seg);
+      if (!next) return null;
+      node = next;
+    }
+    return node;
+  }
+
+  function renderExplorerTree() {
+    const host = $("expTree");
+    if (!expState.tree) {
+      host.innerHTML = "";
+      return;
+    }
+    const lines = [];
+    const walk = (node, depth) => {
+      const isRoot = node.path === "";
+      const hasChildren = node.dirs.size > 0;
+      const expanded = expState.expandedDirs.has(node.path);
+      const active = expState.currentDir === node.path && !expState.filterText && !expState.filterCat;
+      const padLeft = 8 + depth * 14;
+      const twisty = hasChildren ? (expanded ? "▾" : "▸") : "";
+      lines.push(`
+        <div class="exp-tree-row ${active ? "active" : ""}" style="padding-left:${padLeft}px" data-tree-path="${esc(node.path)}">
+          <span class="exp-twisty" data-tree-toggle="${esc(node.path)}">${twisty}</span>
+          <span class="exp-file-icon exp-ico-folder" style="width:18px;height:18px">${SVG_FOLDER}</span>
+          <span class="exp-tree-label" title="${esc(isRoot ? "根目录" : node.name)}">${esc(isRoot ? "根目录 (/)" : node.name)}</span>
+          <span class="exp-tree-count">${node.totalFiles}</span>
+        </div>
+      `);
+      if (hasChildren && expanded) {
+        const sortedDirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+        for (const child of sortedDirs) {
+          walk(child, depth + 1);
+        }
+      }
+    };
+    walk(expState.tree, 0);
+    host.innerHTML = lines.join("");
+
+    host.querySelectorAll("[data-tree-toggle]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const p = el.dataset.treeToggle;
+        if (!findDirNode(expState.tree, p)?.dirs.size) return;
+        if (expState.expandedDirs.has(p)) {
+          expState.expandedDirs.delete(p);
+        } else {
+          expState.expandedDirs.add(p);
+        }
+        renderExplorerTree();
+      });
+    });
+
+    host.querySelectorAll("[data-tree-path]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const p = row.dataset.treePath;
+        expState.currentDir = p;
+        expState.filterText = "";
+        expState.filterCat = "";
+        $("expSearchInput").value = "";
+        $("expCategoryFilter").value = "";
+        expState.expandedDirs.add(p);
+        renderExplorerAll();
+      });
+    });
+  }
+
+  function renderExplorerBreadcrumbs() {
+    const host = $("expBreadcrumbs");
+    const parts = expState.currentDir ? expState.currentDir.split("/").filter(Boolean) : [];
+    const crumbs = [`<button type="button" class="exp-crumb ${parts.length ? "" : "current"}" data-crumb="">根目录</button>`];
+    let acc = "";
+    parts.forEach((seg, idx) => {
+      acc = acc ? `${acc}/${seg}` : seg;
+      const isLast = idx === parts.length - 1;
+      crumbs.push(`<span class="exp-crumb-sep">/</span>`);
+      crumbs.push(`<button type="button" class="exp-crumb ${isLast ? "current" : ""}" data-crumb="${esc(acc)}">${esc(seg)}</button>`);
+    });
+    host.innerHTML = crumbs.join("");
+    host.querySelectorAll("[data-crumb]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        expState.currentDir = btn.dataset.crumb;
+        expState.filterText = "";
+        $("expSearchInput").value = "";
+        renderExplorerAll();
+      });
+    });
+    $("expBtnUp").disabled = !expState.currentDir;
+  }
+
+  function renderExplorerList() {
+    const host = $("expList");
+    const statusBar = $("expStatusBar");
+    const aid = expState.archive?.id || "";
+    const q = expState.filterText.trim().toLowerCase();
+    const cat = expState.filterCat;
+
+    if (q || cat) {
+      const matched = expState.files.filter((f) => {
+        if (q && !String(f.rel_path || "").toLowerCase().includes(q)) return false;
+        if (cat && catIconMeta(f.category).group !== cat) return false;
+        return true;
+      });
+      if (!matched.length) {
+        host.innerHTML = `<div class="exp-empty">没有匹配当前筛选条件的文件。</div>`;
+        statusBar.textContent = "筛选结果：0 个文件";
+        return;
+      }
+      const shown = matched.slice(0, 200);
+      const totalBytes = matched.reduce((acc, x) => acc + Number(x.size_bytes || 0), 0);
+      host.innerHTML = shown
+        .map((f) => {
+          const ico = catIconMeta(f.category);
+          const parts = String(f.rel_path || "").split("/");
+          const fname = parts[parts.length - 1];
+          const dirPart = parts.slice(0, -1).join("/");
+          return `
+            <div class="exp-row">
+              <div class="exp-name-cell">
+                <span class="exp-file-icon ${ico.cls}">${ico.svg}</span>
+                <div style="min-width:0">
+                  <div class="exp-name-main" title="${esc(f.rel_path)}">${esc(fname)}</div>
+                  <div class="exp-name-sub" title="${esc(dirPart)}">${esc(dirPart || "/")}</div>
+                </div>
+              </div>
+              <div class="exp-status-col">${f.has_text ? '<span class="badge badge-ok">可预览</span>' : '<span class="badge badge-warn">二进制</span>'}</div>
+              <div class="exp-size-cell">${fmtBytes(f.size_bytes)}</div>
+              <div class="exp-ops-cell">
+                ${f.has_text ? `<button class="btn-ghost btn-sm" type="button" data-exp-preview="${esc(f.rel_path)}">预览</button>` : ""}
+                <button class="btn-primary btn-sm" type="button" data-exp-restore="${esc(f.rel_path)}">找回</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+      statusBar.textContent = `筛选结果：共 ${matched.length} 个文件（${fmtBytes(totalBytes)}）${matched.length > shown.length ? `，当前显示前 ${shown.length} 条` : ""}`;
+    } else {
+      const node = findDirNode(expState.tree, expState.currentDir) || expState.tree;
+      const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+      const files = [...node.files].sort((a, b) => a.fileName.localeCompare(b.fileName, "zh-CN"));
+      if (!dirs.length && !files.length) {
+        host.innerHTML = `<div class="exp-empty">此目录为空。</div>`;
+        statusBar.textContent = "0 项";
+        return;
+      }
+      const rows = [];
+      for (const d of dirs) {
+        rows.push(`
+          <div class="exp-row is-dir" data-exp-dir="${esc(d.path)}">
+            <div class="exp-name-cell">
+              <span class="exp-file-icon exp-ico-folder">${SVG_FOLDER}</span>
+              <div style="min-width:0">
+                <div class="exp-name-main" title="${esc(d.name)}">${esc(d.name)}</div>
+                <div class="exp-name-sub">文件夹 · ${d.totalFiles} 个文件</div>
+              </div>
+            </div>
+            <div class="exp-status-col"><span class="badge">目录</span></div>
+            <div class="exp-size-cell">${fmtBytes(d.totalBytes)}</div>
+            <div class="exp-ops-cell">
+              <button class="btn-secondary btn-sm" type="button" data-exp-open-dir="${esc(d.path)}">打开</button>
+            </div>
+          </div>`);
+      }
+      for (const f of files) {
+        const ico = catIconMeta(f.category);
+        rows.push(`
+          <div class="exp-row" data-exp-file-row="${esc(f.rel_path)}" data-exp-has-text="${f.has_text ? "1" : "0"}">
+            <div class="exp-name-cell">
+              <span class="exp-file-icon ${ico.cls}">${ico.svg}</span>
+              <div style="min-width:0">
+                <div class="exp-name-main" title="${esc(f.rel_path)}">${esc(f.fileName)}</div>
+                <div class="exp-name-sub">${esc(f.category)}</div>
+              </div>
+            </div>
+            <div class="exp-status-col">${f.has_text ? '<span class="badge badge-ok">可预览</span>' : '<span class="badge badge-warn">二进制</span>'}</div>
+            <div class="exp-size-cell">${fmtBytes(f.size_bytes)}</div>
+            <div class="exp-ops-cell">
+              ${f.has_text ? `<button class="btn-ghost btn-sm" type="button" data-exp-preview="${esc(f.rel_path)}">预览</button>` : ""}
+              <button class="btn-primary btn-sm" type="button" data-exp-restore="${esc(f.rel_path)}">找回</button>
+            </div>
+          </div>`);
+      }
+      host.innerHTML = rows.join("");
+      statusBar.textContent = `当前目录：${dirs.length} 个文件夹，${files.length} 个文件（共 ${fmtBytes(node.totalBytes)}）`;
+    }
+
+    host.querySelectorAll("[data-exp-dir]").forEach((row) => {
+      row.addEventListener("click", () => {
+        const p = row.dataset.expDir;
+        expState.currentDir = p;
+        expState.expandedDirs.add(p);
+        renderExplorerAll();
+      });
+    });
+    host.querySelectorAll("[data-exp-open-dir]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const p = btn.dataset.expOpenDir;
+        expState.currentDir = p;
+        expState.expandedDirs.add(p);
+        renderExplorerAll();
+      });
+    });
+    host.querySelectorAll("[data-exp-file-row]").forEach((row) => {
+      row.addEventListener("dblclick", () => {
+        if (row.dataset.expHasText === "1") {
+          previewArchiveFile(aid, row.dataset.expFileRow);
+        }
+      });
+    });
+    host.querySelectorAll("[data-exp-preview]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        previewArchiveFile(aid, btn.dataset.expPreview);
+      });
+    });
+    host.querySelectorAll("[data-exp-restore]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        doRestore(aid, btn.dataset.expRestore);
+      });
+    });
+  }
+
+  function renderExplorerAll() {
+    renderExplorerTree();
+    renderExplorerBreadcrumbs();
+    renderExplorerList();
+  }
+
+  async function previewArchiveFile(aid, relPath) {
+    try {
+      const res = await apiGet(`/api/archive/file-text?id=${encodeURIComponent(aid)}&rel_path=${encodeURIComponent(relPath)}`);
+      showTextModal({
+        title: `文件预览：${relPath}`,
+        content: res.has_text ? res.text : "（该文件无提取正文，可点「找回」解压查看原文件）",
+        readOnly: true,
+      });
+    } catch (e) {
+      toast("预览失败：" + e.message, "err");
+    }
+  }
+
+  async function openColdExplorer(aid, focusRelPath = "") {
+    try {
+      const data = await apiGet(`/api/archive/files?id=${encodeURIComponent(aid)}`);
+      currentArchiveId = aid;
+      expState.archive = data.archive;
+      expState.files = data.files || [];
+      expState.tree = buildFileTree(expState.files);
+      expState.filterText = "";
+      expState.filterCat = "";
+      expState.expandedDirs = new Set([""]);
+
+      // 定位到指定文件所在目录（例如从搜索结果跳转）
+      let startDir = "";
+      if (focusRelPath) {
+        const parts = String(focusRelPath).split("/").filter(Boolean);
+        if (parts.length > 1) {
+          parts.pop();
+          let acc = "";
+          for (const seg of parts) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            expState.expandedDirs.add(acc);
+          }
+          startDir = acc;
+        }
+      }
+      expState.currentDir = startDir;
+
+      $("expTitle").textContent = data.archive.name;
+      $("expMetaBadge").textContent = `${data.archive.semester} · ${expState.files.length} 个文件`;
+      $("expSubMeta").textContent = `ID: ${data.archive.id} · 压缩后 ${fmtBytes(data.archive.compressed_bytes)} · 课程: ${data.archive.course || data.archive.name}`;
+      $("expSearchInput").value = "";
+      $("expCategoryFilter").value = "";
+      $("explorerModal").classList.remove("hidden");
+      renderExplorerAll();
+    } catch (e) {
+      toast("打开冷区文件管理器失败：" + e.message, "err");
+    }
+  }
+
+  function closeColdExplorer() {
+    $("explorerModal").classList.add("hidden");
+  }
+
+  async function openArchiveFiles(aid, focusRelPath = "") {
+    return openColdExplorer(aid, focusRelPath);
   }
 
   async function doRestore(aid, relPath) {
@@ -497,7 +950,7 @@
           <div class="result-snippet">${esc(h.snippet)}</div>
           <div class="btn-group">
             <button class="btn-primary btn-sm" data-s-aid="${esc(h.archive_id)}" data-s-path="${esc(h.rel_path)}">一键解压找回</button>
-            <button class="btn-secondary btn-sm" data-s-list="${esc(h.archive_id)}">查看所属归档</button>
+            <button class="btn-secondary btn-sm" data-s-list="${esc(h.archive_id)}" data-s-focus="${esc(h.rel_path)}">在冷区浏览</button>
           </div>
         </div>`
         )
@@ -507,7 +960,7 @@
         b.addEventListener("click", () => doRestore(b.dataset.sAid, b.dataset.sPath));
       });
       host.querySelectorAll("[data-s-list]").forEach((b) => {
-        b.addEventListener("click", () => openArchiveFiles(b.dataset.sList));
+        b.addEventListener("click", () => openColdExplorer(b.dataset.sList, b.dataset.sFocus || ""));
       });
     } catch (e) {
       toast("搜索失败：" + e.message, "err");
@@ -717,7 +1170,64 @@
     }
   });
 
-  $("btnRefreshArchives").addEventListener("click", loadArchives);
+  $("btnViewCold").addEventListener("click", () => switchColdView("cold"));
+  $("btnViewTrash").addEventListener("click", () => switchColdView("trash"));
+  $("btnEmptyTrash").addEventListener("click", async () => {
+    const ans = await showConfirm("确定清空回收站中的所有归档及 ZIP 文件？\n此操作不可撤销，磁盘空间将立即释放。", "清空回收站");
+    if (!ans.ok) return;
+    try {
+      const r = await apiPost("/api/trash/empty", {});
+      toast(`已清空回收站（共 ${r.purged_count} 项，释放 ${r.freed_human}）`, "ok");
+      loadTrash();
+      loadArchives();
+      loadStatus();
+    } catch (e) {
+      toast("清空回收站失败：" + e.message, "err");
+    }
+  });
+  $("btnRefreshArchives").addEventListener("click", () => {
+    loadArchives();
+    loadTrash();
+    loadStatus();
+  });
+
+  // 图形化冷区文件管理器事件绑定
+  $("expBtnClose").addEventListener("click", closeColdExplorer);
+  $("expBtnUp").addEventListener("click", () => {
+    if (!expState.currentDir) return;
+    const parts = expState.currentDir.split("/").filter(Boolean);
+    parts.pop();
+    expState.currentDir = parts.join("/");
+    renderExplorerAll();
+  });
+  $("expSearchInput").addEventListener("input", (e) => {
+    expState.filterText = e.target.value || "";
+    renderExplorerList();
+    renderExplorerTree();
+  });
+  $("expCategoryFilter").addEventListener("change", (e) => {
+    expState.filterCat = e.target.value || "";
+    renderExplorerList();
+    renderExplorerTree();
+  });
+  $("expBtnThaw").addEventListener("click", () => {
+    if (!expState.archive) return;
+    thawArchiveToHot(expState.archive.id, expState.archive.name);
+  });
+  $("expBtnDigest").addEventListener("click", () => $("btnOpenDigestModal").click());
+  $("expBtnSkeleton").addEventListener("click", () => $("btnCopySkeleton").click());
+  $("expBtnRestoreFull").addEventListener("click", () => $("btnRestoreFull").click());
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("confirmModal").classList.contains("hidden")) {
+      $("confirmCancel").click();
+    } else if (!$("textModal").classList.contains("hidden")) {
+      $("textModal").classList.add("hidden");
+    } else if (!$("explorerModal").classList.contains("hidden")) {
+      closeColdExplorer();
+    }
+  });
   $("btnDoSearch").addEventListener("click", doSearch);
   $("searchInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") doSearch();
@@ -919,4 +1429,6 @@
   startConnectionMonitor();
   loadStatus();
   loadHot();
+  loadArchives();
+  loadTrash();
 })();

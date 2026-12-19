@@ -15,6 +15,7 @@ build/
 *.db-shm
 workspace/
 archives/
+trash/
 restored/
 obsidian-backup/
 shared/rules/coding-style.md

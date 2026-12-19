@@ -681,3 +681,147 @@ def test_hot_archive_readonly_git_and_concurrency(tmp_path: Path, monkeypatch) -
             assert "正在归档中" in str(exc)
     finally:
         lock.release()
+
+
+def test_v12_trash_migration_default_hot_move_and_thaw_conflict(tmp_path: Path) -> None:
+    """v1.2 回归测试：
+    1. 旧版 vault.db（缺少 deleted_at / orig_zip_rel_path）自动无损迁移并保留老记录
+    2. archive_hot_project 默认 remove_source=True（校验 ZIP 后直接移出热区）
+    3. 一键解冻回热工作区保留原空格名，同名已存在且非空时自动加 (解冻) 后缀防覆盖
+    4. 回收站软删除（移动 ZIP 到 trash/，对搜索/list/stats 隐身）、恢复、清空、HTTP API 端到端
+    """
+    import sqlite3
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from garbage_can.archiver import empty_trash, restore_from_trash, trash_archive
+    from garbage_can.gui import _AppState, _make_handler
+    from garbage_can.paths import from_rel, get_trash_dir, get_web_dir
+
+    # 1. 模拟旧版无 deleted_at 列的 vault.db 自动迁移
+    legacy_root = tmp_path / "GC_LEGACY"
+    ensure_layout(legacy_root)
+    legacy_db = get_db_path(legacy_root)
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE archives (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, semester TEXT NOT NULL,
+            course TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '',
+            zip_rel_path TEXT NOT NULL, source_name TEXT NOT NULL DEFAULT '',
+            original_bytes INTEGER NOT NULL DEFAULT 0, skipped_bytes INTEGER NOT NULL DEFAULT 0,
+            compressed_bytes INTEGER NOT NULL DEFAULT 0, file_count INTEGER NOT NULL DEFAULT 0,
+            skipped_count INTEGER NOT NULL DEFAULT 0, digest_md TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO archives VALUES ('gc_old1','LegacyCourse','2025-Fall','Old','', 'archives/2025-Fall/old.zip','Old',10,0,5,1,0,'old','2025-12-01T00:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    migrated_db = VaultDB(legacy_db)
+    old_rows = migrated_db.list_archives()
+    assert len(old_rows) == 1 and old_rows[0]["id"] == "gc_old1"
+    assert old_rows[0]["deleted_at"] == "" and old_rows[0]["orig_zip_rel_path"] == ""
+
+    # 2. 热工作区默认直接转入冷桶并移出热区
+    root = tmp_path / "GC_V12"
+    ensure_layout(root)
+    proj = root / "workspace" / "2026-Fall" / "comp 3810sef"
+    (proj / "src").mkdir(parents=True)
+    (proj / "slides").mkdir(parents=True)
+    (proj / "src" / "server.py").write_text("def start_server() -> None:\n    # 云计算后端入口\n    pass\n", encoding="utf-8")
+    (proj / "slides" / "lec1.md").write_text("# Cloud Computing\n分布式与容器化\n", encoding="utf-8")
+
+    arch = archive_hot_project(root, "workspace/2026-Fall/comp 3810sef", course="Cloud")
+    aid = arch["id"]
+    assert arch["removed_source"] is True
+    assert not proj.exists()
+    assert list_hot_projects(root) == []
+
+    # 3. 一键解冻保留原空格名 + 同名非空自动防覆盖
+    thaw1 = restore_archive(root, aid, to_workspace=True)
+    assert thaw1.name == "comp 3810sef"
+    assert (thaw1 / "src" / "server.py").is_file()
+    (thaw1 / "my_edit.txt").write_text("do not overwrite", encoding="utf-8")
+
+    thaw2 = restore_archive(root, aid, to_workspace=True)
+    assert thaw2.name == "comp 3810sef (解冻)"
+    assert (thaw2 / "slides" / "lec1.md").is_file()
+    assert (thaw1 / "my_edit.txt").read_text(encoding="utf-8") == "do not overwrite"
+
+    # 4. 回收站软删除与 AI/搜索完全隔离
+    db = VaultDB(get_db_path(root))
+    assert db.search("容器化", top_k=3)
+    trashed = trash_archive(root, aid)
+    assert trashed["deleted_at"] != ""
+    assert trashed["zip_rel_path"].startswith("trash/")
+    assert from_rel(root, trashed["zip_rel_path"]).is_file()
+    assert db.list_archives() == []
+    assert len(db.list_archives(only_deleted=True)) == 1
+    assert db.get_archive(aid) is None
+    assert db.get_archive(aid, include_deleted=True) is not None
+    assert db.search("容器化", top_k=3) == []
+    st_t = db.stats()
+    assert st_t["archive_count"] == 0 and st_t["trash_count"] == 1 and st_t["chunk_count"] == 0
+
+    # 恢复回冷桶
+    restored = restore_from_trash(root, aid)
+    assert restored["deleted_at"] == ""
+    assert restored["zip_rel_path"].startswith("archives/")
+    assert from_rel(root, restored["zip_rel_path"]).is_file()
+    assert len(db.list_archives()) == 1
+    assert db.list_archives(only_deleted=True) == []
+    assert db.search("容器化", top_k=3)
+    assert db.stats()["trash_count"] == 0
+
+    # 5. HTTP API 端到端（file-text、trash、restore、empty）
+    token = "v12-token"
+    state = _AppState(root=root, token=token)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(state, get_web_dir()))
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+
+    def _get(path: str):
+        req = urllib.request.Request(base + path, headers={"X-GC-Token": token})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _post(path: str, payload: dict):
+        req = urllib.request.Request(
+            base + path,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"X-GC-Token": token, "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        ft = _get(f"/api/archive/file-text?id={aid}&rel_path=src/server.py")
+        assert ft["has_text"] is True and "start_server" in ft["text"]
+
+        # 默认 delete 端点也安全进入回收站
+        dres = _post("/api/archive/delete", {"id": aid})
+        assert dres["ok"] is True and dres["trashed"] is True
+        assert len(_get("/api/trash")["items"]) == 1
+        assert _get("/api/archives")["items"] == []
+        assert _get("/api/status")["trash_count"] == 1
+
+        _post("/api/trash/restore", {"id": aid})
+        assert len(_get("/api/archives")["items"]) == 1
+        assert _get("/api/trash")["items"] == []
+
+        _post("/api/archive/trash", {"id": aid})
+        emp = _post("/api/trash/empty", {})
+        assert emp["purged_count"] == 1 and emp["freed_bytes"] > 0
+        assert _get("/api/trash")["items"] == []
+        assert _get("/api/archives")["items"] == []
+        assert list(get_trash_dir(root).iterdir()) == []
+    finally:
+        server.shutdown()
+        server.server_close()

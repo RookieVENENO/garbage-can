@@ -10,10 +10,14 @@ from typing import Any
 
 from .archiver import (
     archive_directory,
+    empty_trash,
     export_archive_skeleton,
     export_portable_bundle,
+    purge_trash_archive,
     restore_archive,
     restore_file,
+    restore_from_trash,
+    trash_archive,
 )
 from .db import VaultDB
 from .obsidian_export import export_to_obsidian
@@ -95,6 +99,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_pb = sub.add_parser("export-portable", help="导出纯净跨机迁移包（不含 .venv）")
     p_pb.add_argument("target_dir")
+
+    sub.add_parser("trash-list", help="列出回收站中的归档")
+
+    p_tr = sub.add_parser("trash", help="将归档移入回收站（可随时恢复）")
+    p_tr.add_argument("archive_id")
+
+    p_trr = sub.add_parser("trash-restore", help="从回收站恢复归档")
+    p_trr.add_argument("archive_id")
+
+    p_trp = sub.add_parser("trash-purge", help="彻底删除回收站中的单个归档")
+    p_trp.add_argument("archive_id")
+
+    sub.add_parser("trash-empty", help="清空回收站")
 
     return p
 
@@ -230,6 +247,35 @@ def run_cli(argv: list[str] | None = None) -> int:
     if args.cmd == "export-portable":
         res = export_portable_bundle(root, Path(args.target_dir))
         _emit(res, args.json, f"已导出纯净换机包: {res['target_dir']} ({human_bytes(res['total_bytes'])})")
+        return 0
+
+    if args.cmd == "trash-list":
+        rows = db.list_archives(only_deleted=True)
+        lines = [
+            f"- {r['id']} | {r['semester']} | {r['name']} | {r['file_count']} files | {human_bytes(r['compressed_bytes'])} | deleted {r.get('deleted_at', '')}"
+            for r in rows
+        ]
+        _emit(rows, args.json, "\n".join(lines) if lines else "回收站为空。")
+        return 0
+
+    if args.cmd == "trash":
+        res = trash_archive(root, args.archive_id)
+        _emit(res, args.json, f"已移入回收站: {args.archive_id}")
+        return 0
+
+    if args.cmd == "trash-restore":
+        res = restore_from_trash(root, args.archive_id)
+        _emit(res, args.json, f"已从回收站恢复: {args.archive_id}")
+        return 0
+
+    if args.cmd == "trash-purge":
+        ok = purge_trash_archive(root, args.archive_id)
+        _emit({"ok": ok, "archive_id": args.archive_id}, args.json, "已彻底删除。" if ok else "未找到该归档。")
+        return 0 if ok else 1
+
+    if args.cmd == "trash-empty":
+        res = empty_trash(root)
+        _emit(res, args.json, f"已清空回收站：共 {res['purged_count']} 项，释放 {human_bytes(res['freed_bytes'])}")
         return 0
 
     return 1

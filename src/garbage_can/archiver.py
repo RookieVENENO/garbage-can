@@ -20,6 +20,7 @@ from .paths import (
     get_archives_dir,
     get_db_path,
     get_restored_dir,
+    get_trash_dir,
     get_workspace_dir,
     load_config,
     normalize_rel_posix,
@@ -29,11 +30,17 @@ from .paths import (
 )
 
 _SLUG_RE = re.compile(r"[^\w\u4e00-\u9fff-]+")
+_SAFE_FOLDER_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
 def _slugify(name: str) -> str:
     s = _SLUG_RE.sub("_", (name or "archive").strip()).strip("_")
     return s[:40] or "archive"
+
+
+def _clean_folder_name(text: str, fallback: str) -> str:
+    s = _SAFE_FOLDER_RE.sub("_", (text or "").strip()).strip(" .")
+    return s or fallback
 
 
 def _sha256_file(path: Path) -> str:
@@ -368,8 +375,12 @@ def restore_archive(
     to_workspace: bool = False,
     semester: str = "",
     target_dir: Path | None = None,
+    overwrite: bool = False,
 ) -> Path:
-    """安全解压整个归档包到 restored/<id>_full/ 或热工作区 workspace/<semester>/<name>/。"""
+    """安全解压整个归档包到 restored/<id>_full/ 或热工作区 workspace/<semester>/<name>/。
+
+    解冻回热工作区时保留原可读名称，且在目录已存在且非空时自动追加 `(解冻)` 后缀防覆盖。
+    """
     db = VaultDB(get_db_path(root))
     arch = db.get_archive(archive_id)
     if not arch:
@@ -382,9 +393,23 @@ def restore_archive(
     if target_dir is not None:
         out_base = Path(target_dir).resolve()
     elif to_workspace:
-        sem = _slugify(semester or arch.get("semester") or load_config(root).get("default_semester", "2026-Fall"))
-        proj = _slugify(arch.get("name") or archive_id)
-        out_base = safe_join(get_workspace_dir(root), f"{sem}/{proj}")
+        ws_root = get_workspace_dir(root)
+        sem = _clean_folder_name(
+            semester or arch.get("semester") or load_config(root).get("default_semester", "2026-Fall"),
+            "2026-Fall",
+        )
+        proj = _clean_folder_name(arch.get("name") or archive_id, archive_id)
+        candidate = safe_join(ws_root, f"{sem}/{proj}")
+        if not overwrite and candidate.exists() and any(candidate.iterdir()):
+            idx = 1
+            while True:
+                suffix = " (解冻)" if idx == 1 else f" (解冻 {idx})"
+                alt = safe_join(ws_root, f"{sem}/{proj}{suffix}")
+                if not alt.exists() or not any(alt.iterdir()):
+                    candidate = alt
+                    break
+                idx += 1
+        out_base = candidate
     else:
         out_base = get_restored_dir(root) / f"{archive_id}_full"
 
@@ -482,14 +507,136 @@ def export_portable_bundle(root: Path, target_dir: Path) -> dict[str, Any]:
         copied_bytes += src_f.stat().st_size
         copied_items.append(fname)
 
-    # 创建空的 restored 目录
+    # 创建空的 restored / trash 目录（不搬回收站）
     (dst / "restored").mkdir(exist_ok=True)
+    (dst / "trash").mkdir(exist_ok=True)
 
     return {
         "target_dir": str(dst),
         "copied_items": copied_items,
         "total_bytes": copied_bytes,
     }
+
+
+def trash_archive(root: Path, archive_id: str) -> dict[str, Any]:
+    """软删除冷归档：将 ZIP 移至 trash/ 并标记 deleted_at，对搜索/MCP/导出隐身。"""
+    db = VaultDB(get_db_path(root))
+    arch = db.get_archive(archive_id, include_deleted=False)
+    if not arch:
+        raise KeyError(f"未找到活跃归档记录: {archive_id}")
+
+    orig_rel = arch.get("zip_rel_path") or ""
+    trash_rel = orig_rel
+    if orig_rel:
+        zp = from_rel(root, orig_rel)
+        if zp.is_file():
+            tdir = get_trash_dir(root)
+            tdir.mkdir(parents=True, exist_ok=True)
+            dest = tdir / f"{archive_id}_{zp.name}"
+            if dest.exists():
+                dest = tdir / f"{archive_id}_{uuid.uuid4().hex[:6]}_{zp.name}"
+            shutil.move(str(zp), str(dest))
+            trash_rel = to_rel(root, dest)
+
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    updated = db.mark_archive_trashed(
+        archive_id=archive_id,
+        deleted_at=now_iso,
+        trash_zip_rel_path=trash_rel,
+        orig_zip_rel_path=orig_rel,
+    )
+    return updated or {}
+
+
+def restore_from_trash(root: Path, archive_id: str) -> dict[str, Any]:
+    """从回收站恢复归档至原冷桶位置，并重新对搜索/MCP 可见。"""
+    db = VaultDB(get_db_path(root))
+    arch = db.get_archive(archive_id, include_deleted=True)
+    if not arch or not arch.get("deleted_at"):
+        raise KeyError(f"回收站中未找到归档: {archive_id}")
+
+    cur_rel = arch.get("zip_rel_path") or ""
+    orig_rel = arch.get("orig_zip_rel_path") or ""
+    if not orig_rel:
+        sem = _slugify(arch.get("semester") or "2026-Fall")
+        fname = Path(cur_rel).name or f"{_slugify(arch.get('name') or archive_id)}_{archive_id[-6:]}.zip"
+        orig_rel = f"archives/{sem}/{fname}"
+
+    dest = from_rel(root, orig_rel)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest = dest.with_name(f"{dest.stem}_{uuid.uuid4().hex[:4]}{dest.suffix}")
+    restored_rel = to_rel(root, dest)
+
+    if cur_rel:
+        src = from_rel(root, cur_rel)
+        if src.is_file():
+            shutil.move(str(src), str(dest))
+        elif dest.is_file():
+            pass
+        else:
+            restored_rel = orig_rel
+
+    updated = db.mark_archive_restored(archive_id=archive_id, zip_rel_path=restored_rel)
+    return updated or {}
+
+
+def purge_trash_archive(root: Path, archive_id: str) -> bool:
+    """从回收站彻底删除单个归档（删除磁盘 ZIP 与全部数据库索引）。"""
+    db = VaultDB(get_db_path(root))
+    arch = db.get_archive(archive_id, include_deleted=True)
+    if not arch:
+        return False
+    for rel_key in ("zip_rel_path", "orig_zip_rel_path"):
+        rel = arch.get(rel_key) or ""
+        if not rel:
+            continue
+        # 若记录仍是活跃归档，仅删 zip_rel_path；回收站记录同时确保无残留
+        if rel_key == "orig_zip_rel_path" and not arch.get("deleted_at"):
+            continue
+        try:
+            zp = from_rel(root, rel)
+            if zp.is_file():
+                zp.unlink(missing_ok=True)
+        except Exception:
+            pass
+    db.delete_archive(archive_id)
+    return True
+
+
+def empty_trash(root: Path) -> dict[str, Any]:
+    """清空整个回收站并清理 trash/ 目录中的孤儿残留。"""
+    db = VaultDB(get_db_path(root))
+    items = db.list_archives(only_deleted=True)
+    count = 0
+    freed = 0
+    for it in items:
+        freed += int(it.get("compressed_bytes") or 0)
+        if it.get("zip_rel_path"):
+            try:
+                zp = from_rel(root, it["zip_rel_path"])
+                if zp.is_file():
+                    freed = max(freed, zp.stat().st_size)
+            except Exception:
+                pass
+        if purge_trash_archive(root, it["id"]):
+            count += 1
+
+    tdir = get_trash_dir(root)
+    orphan_freed = 0
+    if tdir.is_dir():
+        for entry in list(tdir.iterdir()):
+            try:
+                if entry.is_file() or entry.is_symlink():
+                    orphan_freed += entry.stat().st_size
+                    entry.unlink(missing_ok=True)
+                elif entry.is_dir():
+                    _, b = _dir_stats_fast(entry)
+                    orphan_freed += b
+                    safe_rmtree(entry, ignore_errors=True)
+            except Exception:
+                pass
+    return {"purged_count": count, "freed_bytes": freed + orphan_freed}
 
 
 def delete_archive(root: Path, archive_id: str, delete_zip: bool = True) -> bool:
