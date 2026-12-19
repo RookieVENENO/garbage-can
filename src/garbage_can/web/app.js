@@ -4,6 +4,7 @@
   let arcPollTimer = null;
   let arcQueue = [];
   let currentArchiveId = "";
+  const hotArchiving = new Set();
 
   const $ = (id) => document.getElementById(id);
 
@@ -228,7 +229,7 @@
           <div class="card-btns">
             <button class="btn-secondary btn-sm" data-open="${esc(item.abs_path)}" data-mode="folder">打开目录</button>
             <button class="btn-ghost btn-sm" data-open="${esc(item.abs_path)}" data-mode="terminal">终端</button>
-            <button class="btn-primary btn-sm" data-hot-archive="${esc(item.rel_path)}" data-hot-name="${esc(item.name)}">转入冷桶</button>
+            <button class="btn-primary btn-sm" data-hot-archive="${esc(item.rel_path)}" data-hot-name="${esc(item.name)}" ${hotArchiving.has(item.rel_path) ? "disabled" : ""}>${hotArchiving.has(item.rel_path) ? "归档中..." : "转入冷桶"}</button>
           </div>
         </div>`
         )
@@ -242,6 +243,8 @@
 
       host.querySelectorAll("[data-hot-archive]").forEach((b) => {
         b.addEventListener("click", async () => {
+          const relPath = b.dataset.hotArchive;
+          if (hotArchiving.has(relPath)) return;
           const name = b.dataset.hotName;
           const ans = await showConfirm(
             `将「${name}」压缩归档到冷桶？`,
@@ -249,18 +252,30 @@
             "归档校验通过后移出热区原目录（默认保留原目录）"
           );
           if (!ans.ok) return;
+          hotArchiving.add(relPath);
+          b.disabled = true;
+          b.textContent = "归档中...";
           try {
             const res = await apiPost("/api/hot/archive", {
-              rel_path: b.dataset.hotArchive,
+              rel_path: relPath,
               course: name,
               remove_source: ans.checked,
             });
-            toast(`已归档「${name}」(${fmtBytes(res.compressed_bytes)})${ans.checked ? "，已移出热区" : ""}`, "ok");
+            if (res.remove_warning) {
+              console.warn("[GarbageCan]", res.remove_warning);
+              toast(`已归档「${name}」(${fmtBytes(res.compressed_bytes)})，但移出热区原目录未删净（可能有文件正被占用）`, "err");
+            } else {
+              toast(`已归档「${name}」(${fmtBytes(res.compressed_bytes)})${res.removed_source ? "，已移出热区" : ""}`, "ok");
+            }
+          } catch (e) {
+            toast("归档失败：" + e.message, "err");
+          } finally {
+            hotArchiving.delete(relPath);
+            b.disabled = false;
+            b.textContent = "转入冷桶";
             loadHot();
             loadStatus();
             loadArchives();
-          } catch (e) {
-            toast("归档失败：" + e.message, "err");
           }
         });
       });

@@ -4,15 +4,27 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .archiver import archive_directory
-from .paths import get_workspace_dir, load_config, safe_join, to_rel
+from .paths import from_rel, get_workspace_dir, load_config, safe_join, safe_rmtree, to_rel
 
 _SAFE_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_HOT_ARCHIVE_GUARD = threading.Lock()
+_HOT_ARCHIVE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_path_lock(path: Path) -> threading.Lock:
+    key = str(path.resolve()).lower()
+    with _HOT_ARCHIVE_GUARD:
+        lock = _HOT_ARCHIVE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _HOT_ARCHIVE_LOCKS[key] = lock
+        return lock
 
 
 def _clean_segment(text: str, fallback: str) -> str:
@@ -132,18 +144,41 @@ def archive_hot_project(
         rel_in_ws = proj_path.relative_to(ws_resolved)
     except ValueError as exc:
         raise ValueError("只能从热工作区 workspace/ 中转入冷桶") from exc
-    parts = rel_in_ws.parts
-    semester = parts[0] if len(parts) >= 2 else load_config(root).get("default_semester", "2026-Fall")
-    name = proj_path.name
+    if not proj_path.is_dir():
+        raise FileNotFoundError(f"热区项目不存在: {proj_path}")
 
-    arch = archive_directory(
-        root=root,
-        source_dir=proj_path,
-        name=name,
-        semester=semester,
-        course=course or name,
-        tags=tags,
-    )
-    if remove_source and arch and arch.get("id"):
-        shutil.rmtree(proj_path, ignore_errors=False)
-    return arch
+    lock = _get_path_lock(proj_path)
+    if not lock.acquire(blocking=False):
+        raise RuntimeError("该项目正在归档中，请等待当前任务完成")
+
+    try:
+        parts = rel_in_ws.parts
+        semester = parts[0] if len(parts) >= 2 else load_config(root).get("default_semester", "2026-Fall")
+        name = proj_path.name
+
+        arch = archive_directory(
+            root=root,
+            source_dir=proj_path,
+            name=name,
+            semester=semester,
+            course=course or name,
+            tags=tags,
+        )
+
+        removed_source = False
+        remove_warning = ""
+        if remove_source and arch and arch.get("id"):
+            zip_rel = arch.get("zip_rel_path") or ""
+            zp = from_rel(root, zip_rel) if zip_rel else None
+            if zp and zp.is_file() and zp.stat().st_size > 0:
+                try:
+                    safe_rmtree(proj_path, ignore_errors=False)
+                    removed_source = True
+                except Exception as exc:
+                    remove_warning = f"冷桶归档已完整成功，但移除热区原目录时部分文件被占用未能删净：{exc}"
+            else:
+                remove_warning = "冷桶归档记录已生成，但未检测到有效 ZIP 文件，已保留热区原目录"
+
+        return {**arch, "removed_source": removed_source, "remove_warning": remove_warning}
+    finally:
+        lock.release()

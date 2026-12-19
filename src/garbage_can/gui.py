@@ -48,6 +48,7 @@ from .paths import (
     human_bytes,
     load_config,
     resolve_root,
+    safe_rmtree,
     save_config,
 )
 from .style_analyzer import (
@@ -797,4 +798,4 @@ def run_gui(port: int = 0, no_browser: bool = False) -> None:
         server.shutdown()
         server.server_close()
         if guest_dir and guest_dir.is_dir():
-            shutil.rmtree(guest_dir, ignore_errors=True)
+            safe_rmtree(guest_dir, ignore_errors=True)

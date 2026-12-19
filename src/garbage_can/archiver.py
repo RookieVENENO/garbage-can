@@ -24,6 +24,7 @@ from .paths import (
     load_config,
     normalize_rel_posix,
     safe_join,
+    safe_rmtree,
     to_rel,
 )
 
@@ -467,7 +468,7 @@ def export_portable_bundle(root: Path, target_dir: Path) -> dict[str, Any]:
             continue
         dst_d = dst / dname
         if dst_d.exists():
-            shutil.rmtree(dst_d)
+            safe_rmtree(dst_d)
         shutil.copytree(src_d, dst_d)
         _, b = _dir_stats_fast(dst_d)
         copied_bytes += b
@@ -519,5 +520,5 @@ def clear_restored(root: Path) -> int:
         elif item.is_dir():
             _, b = _dir_stats_fast(item)
             freed += b
-            shutil.rmtree(item, ignore_errors=True)
+            safe_rmtree(item, ignore_errors=True)
     return freed

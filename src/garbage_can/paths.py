@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import stat
 import sys
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -279,3 +282,50 @@ def human_bytes(n: int) -> str:
             return f"{value:.2f} {unit}"
         value /= 1024.0
     return f"{int(n)} B"
+
+
+def _clear_readonly(path: str | Path) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+    except OSError:
+        pass
+
+
+def safe_rmtree(path: Path | str, ignore_errors: bool = False) -> None:
+    """安全删除目录树：自动解除 Windows 只读属性（如 .git/objects）并短暂重试。"""
+    target = Path(path)
+    if not target.exists() and not target.is_symlink():
+        return
+    if target.is_symlink() or target.is_file():
+        _clear_readonly(target)
+        try:
+            target.unlink(missing_ok=True)
+        except OSError:
+            if not ignore_errors:
+                raise
+        return
+
+    def _handle_remove_readonly(func: Any, p: str, _exc: Any) -> None:
+        parent = os.path.dirname(p)
+        if parent:
+            _clear_readonly(parent)
+        _clear_readonly(p)
+        func(p)
+
+    delays = (0.05, 0.15, 0.35)
+    last_exc: Exception | None = None
+    for attempt in range(len(delays)):
+        if not target.exists() and not target.is_symlink():
+            return
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(target, onexc=_handle_remove_readonly)
+            else:
+                shutil.rmtree(target, onerror=_handle_remove_readonly)
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt < len(delays) - 1:
+                time.sleep(delays[attempt])
+    if not ignore_errors and last_exc is not None:
+        raise last_exc

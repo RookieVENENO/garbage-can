@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .paths import get_skills_dir, get_style_file, get_workspace_dir, normalize_rel_posix
+from .paths import get_skills_dir, get_style_file, get_workspace_dir, normalize_rel_posix, safe_rmtree
 
 STYLE_START = "<!-- GARBAGE_CAN_STYLE_START -->"
 STYLE_END = "<!-- GARBAGE_CAN_STYLE_END -->"
@@ -164,7 +164,7 @@ def import_skill_to_shared(
         if dst.is_symlink():
             dst.unlink()
         else:
-            shutil.rmtree(dst)
+            safe_rmtree(dst)
     shutil.copytree(src, dst)
     return {"name": safe_name, "from": str(src), "to": str(dst)}
 
@@ -300,7 +300,7 @@ def _sync_skills_to(root: Path, target_skills_dir: Path) -> list[str]:
             if dst.is_symlink():
                 dst.unlink()
             else:
-                shutil.rmtree(dst)
+                safe_rmtree(dst)
         shutil.copytree(item, dst)
         # 针对 garbage-can 技能动态注入本机实际 GarbageCan.exe 绝对路径
         if item.name == "garbage-can":

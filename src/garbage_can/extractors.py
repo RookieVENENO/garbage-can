@@ -379,7 +379,16 @@ def build_digest_md(
     """生成离线极简结构摘要（L1 摘要，控制在约 800 字内）。"""
     cat_counter = Counter(f.get("category", "binary") for f in files_meta)
     cat_summary = ", ".join(f"{k}: {v}" for k, v in cat_counter.most_common()) or "无"
-    top_files = [f["rel_path"] for f in sorted(files_meta, key=lambda x: x["rel_path"])[:20]]
+    top_files = [
+        f["rel_path"]
+        for f in sorted(
+            files_meta,
+            key=lambda x: (
+                1 if ("/.git/" in f"/{x['rel_path']}" or x["rel_path"].startswith(".git/")) else 0,
+                x["rel_path"],
+            ),
+        )[:20]
+    ]
     file_lines = "\n".join(f"- `{p}`" for p in top_files)
     if len(files_meta) > 20:
         file_lines += f"\n- ...（其余 {len(files_meta) - 20} 个文件）"

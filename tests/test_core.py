@@ -609,3 +609,75 @@ def test_stdio_mcp_handshake_and_tools(tmp_path: Path) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_hot_archive_readonly_git_and_concurrency(tmp_path: Path, monkeypatch) -> None:
+    """回归测试：
+    1. 热区项目含 Windows 只读 .git/objects 文件时，转入冷桶并移出热区可自动解除只读并完整清理
+    2. L1 摘要文件清单节选中业务文件排在 .git/ 文件之前
+    3. 清理热区原目录失败时不抛出异常、不误报归档失败，并返回 remove_warning
+    4. 同一项目并发归档会被互斥锁拦截
+    """
+    import os
+    import stat
+    import zipfile
+    import garbage_can.workspace as ws_mod
+    from garbage_can.paths import from_rel
+
+    root = tmp_path / "GC_RO_GIT"
+    ensure_layout(root)
+
+    proj = root / "workspace" / "2026-Fall" / "SE_Proj"
+    (proj / "src").mkdir(parents=True)
+    (proj / "README.md").write_text("# SE_Proj\n课程项目说明\n", encoding="utf-8")
+    (proj / "src" / "main.py").write_text("def run() -> None:\n    print('ok')\n", encoding="utf-8")
+    git_obj = proj / ".git" / "objects" / "04" / "fc1d99504edc74cc4ba5744f2d18ef39530c1d"
+    git_obj.parent.mkdir(parents=True)
+    git_obj.write_bytes(b"readonly-git-object")
+    os.chmod(git_obj, stat.S_IREAD)
+    git_hook = proj / ".git" / "hooks" / "pre-commit.sample"
+    git_hook.parent.mkdir(parents=True)
+    git_hook.write_text("#!/bin/sh\necho hook\n", encoding="utf-8")
+
+    rel_path = "workspace/2026-Fall/SE_Proj"
+    res = ws_mod.archive_hot_project(root, rel_path, course="SE", remove_source=True)
+    assert res["id"].startswith("gc_")
+    assert res["removed_source"] is True
+    assert res["remove_warning"] == ""
+    assert not proj.exists()
+
+    zp = from_rel(root, res["zip_rel_path"])
+    assert zp.is_file()
+    with zipfile.ZipFile(zp, "r") as zf:
+        assert zf.testzip() is None
+
+    digest = res["digest_md"]
+    assert digest.index("README.md") < digest.index(".git/")
+    assert digest.index("src/main.py") < digest.index(".git/")
+
+    # 验证清理异常降级不假报归档失败
+    proj2 = root / "workspace" / "2026-Fall" / "SE_Locked"
+    proj2.mkdir(parents=True)
+    (proj2 / "note.md").write_text("hello locked\n", encoding="utf-8")
+
+    def _fail_rmtree(_path, ignore_errors=False):
+        raise PermissionError("locked by editor")
+
+    monkeypatch.setattr(ws_mod, "safe_rmtree", _fail_rmtree)
+    res2 = ws_mod.archive_hot_project(root, "workspace/2026-Fall/SE_Locked", course="SE", remove_source=True)
+    assert res2["id"].startswith("gc_")
+    assert res2["removed_source"] is False
+    assert "locked" in res2["remove_warning"]
+    assert proj2.is_dir()
+
+    # 验证并发重入互斥锁拦截
+    lock = ws_mod._get_path_lock(proj2)
+    assert lock.acquire(blocking=False)
+    try:
+        try:
+            ws_mod.archive_hot_project(root, "workspace/2026-Fall/SE_Locked", course="SE", remove_source=False)
+            raise AssertionError("Expected RuntimeError for concurrent archive")
+        except RuntimeError as exc:
+            assert "正在归档中" in str(exc)
+    finally:
+        lock.release()
